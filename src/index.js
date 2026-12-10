@@ -1,3 +1,5 @@
+import { normalizeBook } from './normalizer.js';
+import { bookSchema } from './schema.js';
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -16,11 +18,13 @@ async function fetchPage(url, cachePath) {
 
     try {
         const cachedHTML = await fs.readFile(cachePath, 'utf-8');
+        const stats = await fs.stat(cachePath);
 
         console.log(`CACHE HIT: ${path.basename(cachePath)}`);
+
         return {
             html: cachedHTML,
-            fetchedAt: null
+            fetchedAt: stats.mtime.toISOString()
         };
 
     } catch (error) {
@@ -206,12 +210,63 @@ async function scrapeBooks() {
         console.log(`Extracted book ${i + 1}/${uniqueBooks.length}: ${record.title}`);
     }
 
-    // Stage 3 checkpoint
-    console.log('\n--- Stage 3 Summary ---');
-    console.log(`detail_pages=${rawRecords.length}`);
+    
+    // Stage 4: Normalize and validate records
 
-    console.log('\n--- Sample Raw Record ---');
-    console.log(JSON.stringify(rawRecords[0], null, 2));
+    const validRecords = [];
+    const invalidRecords = [];
+    const seenURLs = new Set();
+
+    for (const rawBook of rawRecords) {
+
+        try {
+            // Normalize raw data
+            const normalizedBook = normalizeBook(rawBook);
+
+            // Check for duplicate product URLs
+            if (seenURLs.has(normalizedBook.product_url)) {
+                throw new Error('Duplicate product URL');
+            }
+
+            // Validate against Zod schema
+            const validatedBook = bookSchema.parse(normalizedBook);
+
+            seenURLs.add(validatedBook.product_url);
+            validRecords.push(validatedBook);
+
+        } catch (error) {
+
+            invalidRecords.push({
+                record: rawBook,
+                reason: error.message
+            });
+        }
+    }
+
+    // Save validated records
+    const OUTPUT_DIR = path.join(process.cwd(), 'output');
+
+    await fs.mkdir(OUTPUT_DIR, { recursive: true });
+
+    await fs.writeFile(
+        path.join(OUTPUT_DIR, 'books.json'),
+        JSON.stringify(validRecords, null, 2)
+    );
+
+    // Save invalid records separately
+    await fs.writeFile(
+        path.join(OUTPUT_DIR, 'errors.json'),
+        JSON.stringify(invalidRecords, null, 2)
+    );
+
+    console.log('\n--- Stage 4 Summary ---');
+    console.log(`raw_records=${rawRecords.length}`);
+    console.log(`valid_records=${validRecords.length}`);
+    console.log(`invalid_records=${invalidRecords.length}`);
+
+    console.log('\n--- Sample Normalized Record ---');
+    console.log(JSON.stringify(validRecords[0], null, 2));
+
 }
 
 scrapeBooks().catch(error => {
