@@ -1,9 +1,9 @@
 {
-  "started_at": "2026-12-10T13:23:24.690Z",
-  "finished_at": "2026-12-10T13:23:25.836Z",
-  "duration_seconds": 1.146,
-  "pages_fetched": 1,
-  "cache_hits": 62,
+  "started_at": "2026-12-10T13:34:56.347Z",
+  "finished_at": "2026-12-10T13:34:56.642Z",
+  "duration_seconds": 0.295,
+  "pages_fetched": 0,
+  "cache_hits": 63,
   "valid_records": 60,
   "invalid_records": 0,
   "failed_pages": []
