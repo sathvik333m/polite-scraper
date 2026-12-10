@@ -13,12 +13,25 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 let lastRequestTime = 0;
 
+
+const runStartedAt = new Date();
+
+let pagesFetched = 0;
+let cacheHits = 0;
+
+const failedPages = [];
+
 // Fetch HTML or reuse cached HTML
+
+// Fetch HTML, reuse cache, and retry temporary failures
 async function fetchPage(url, cachePath) {
 
+    // First, check whether the page is already cached
     try {
         const cachedHTML = await fs.readFile(cachePath, 'utf-8');
         const stats = await fs.stat(cachePath);
+
+        cacheHits++;
 
         console.log(`CACHE HIT: ${path.basename(cachePath)}`);
 
@@ -33,42 +46,77 @@ async function fetchPage(url, cachePath) {
         }
     }
 
-    // Maintain at least 500ms between real requests
-    if (lastRequestTime !== 0) {
-        const elapsed = Date.now() - lastRequestTime;
+    // Allow at most two attempts
+    for (let attempt = 1; attempt <= 2; attempt++) {
 
-        if (elapsed < 500) {
-            await sleep(500 - elapsed);
+        try {
+            // Maintain at least 500ms between real requests
+            if (lastRequestTime !== 0) {
+                const elapsed = Date.now() - lastRequestTime;
+
+                if (elapsed < 500) {
+                    await sleep(500 - elapsed);
+                }
+            }
+
+            console.log(`FETCH: ${url} (attempt ${attempt})`);
+
+            lastRequestTime = Date.now();
+
+            const response = await fetch(url, {
+                headers: {
+                    'User-Agent':
+                        'FlyRankInternship-A9/1.0 (+https://github.com/sathvik333m/polite-scraper)'
+                },
+                signal: AbortSignal.timeout(10000)
+            });
+
+            if (response.status !== 200) {
+                const error = new Error(
+                    `HTTP Error: ${response.status} - ${url}`
+                );
+
+                error.status = response.status;
+                throw error;
+            }
+
+            const html = await response.text();
+            const fetchedAt = new Date().toISOString();
+
+            await fs.mkdir(path.dirname(cachePath), {
+                recursive: true
+            });
+
+            await fs.writeFile(cachePath, html, 'utf-8');
+
+            pagesFetched++;
+
+            console.log(`SAVED: ${path.basename(cachePath)}`);
+            console.log(`Response size: ${Buffer.byteLength(html)} bytes`);
+
+            return { html, fetchedAt };
+
+        } catch (error) {
+
+            const isTimeout =
+                error.name === 'TimeoutError' ||
+                error.name === 'AbortError';
+
+            const isServerError =
+                error.status >= 500 && error.status <= 599;
+
+            const shouldRetry = isTimeout || isServerError;
+
+            if (attempt === 1 && shouldRetry) {
+                console.log(`Temporary failure. Retrying: ${url}`);
+                continue;
+            }
+
+            throw error;
         }
     }
-
-    console.log(`FETCH: ${url}`);
-
-    const response = await fetch(url, {
-        headers: {
-            'User-Agent':
-                'FlyRankInternship-A9/1.0 (+https://github.com/sathvik333m/polite-scraper)'
-        },
-        signal: AbortSignal.timeout(10000)
-    });
-
-    lastRequestTime = Date.now();
-
-    if (response.status !== 200) {
-        throw new Error(`HTTP Error: ${response.status} - ${url}`);
-    }
-
-    const html = await response.text();
-    const fetchedAt = new Date().toISOString();
-
-    await fs.mkdir(path.dirname(cachePath), { recursive: true });
-    await fs.writeFile(cachePath, html, 'utf-8');
-
-    console.log(`SAVED: ${path.basename(cachePath)}`);
-    console.log(`Response size: ${Buffer.byteLength(html)} bytes`);
-
-    return { html, fetchedAt };
 }
+
 
 // Extract book links from catalogue HTML
 function extractBookLinks(html, pageURL) {
@@ -178,8 +226,12 @@ async function scrapeBooks() {
             discoveredBooks.map(book => [book.productURL, book])
         ).values()
     ];
+    
+   
 
     console.log(`\nUnique books discovered: ${uniqueBooks.length}`);
+
+    // Visit every book detail page
 
     // Visit every book detail page
     const rawRecords = [];
@@ -193,24 +245,40 @@ async function scrapeBooks() {
             `book-${i + 1}.html`
         );
 
-        const { html, fetchedAt } = await fetchPage(
-            book.productURL,
-            cachePath
-        );
+        try {
+            const { html, fetchedAt } = await fetchPage(
+                book.productURL,
+                cachePath
+            );
 
-        const record = extractBookDetails(
-            html,
-            book.productURL,
-            book.sourcePage,
-            fetchedAt
-        );
+            const record = extractBookDetails(
+                html,
+                book.productURL,
+                book.sourcePage,
+                fetchedAt
+            );
 
-        rawRecords.push(record);
+            rawRecords.push(record);
 
-        console.log(`Extracted book ${i + 1}/${uniqueBooks.length}: ${record.title}`);
+            console.log(
+                `Extracted book ${i + 1}/${uniqueBooks.length}: ${record.title}`
+            );
+
+        } catch (error) {
+
+            console.error(`FAILED: ${book.productURL}`);
+            console.error(`Reason: ${error.message}`);
+
+            failedPages.push({
+                url: book.productURL,
+                reason: error.message
+            });
+
+            // Continue with the next book
+            continue;
+        }
     }
 
-    
     // Stage 4: Normalize and validate records
 
     const validRecords = [];
@@ -258,6 +326,34 @@ async function scrapeBooks() {
         path.join(OUTPUT_DIR, 'errors.json'),
         JSON.stringify(invalidRecords, null, 2)
     );
+
+    // Generate Stage 5 run report
+    const runFinishedAt = new Date();
+
+    const runReport = {
+        started_at: runStartedAt.toISOString(),
+        finished_at: runFinishedAt.toISOString(),
+
+        duration_seconds:
+            (runFinishedAt - runStartedAt) / 1000,
+
+        pages_fetched: pagesFetched,
+        cache_hits: cacheHits,
+
+        valid_records: validRecords.length,
+        invalid_records: invalidRecords.length,
+
+        failed_pages: failedPages
+    };
+
+    await fs.writeFile(
+        path.join(OUTPUT_DIR, 'run-report.json'),
+        JSON.stringify(runReport, null, 2)
+    );
+
+    console.log('\n--- Stage 5 Run Report ---');
+    console.log(JSON.stringify(runReport, null, 2));
+
 
     console.log('\n--- Stage 4 Summary ---');
     console.log(`raw_records=${rawRecords.length}`);
