@@ -1,62 +1,136 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import * as cheerio from 'cheerio';
 
-const PAGE_URL = 'https://books.toscrape.com/';
+const BASE_URL = 'https://books.toscrape.com/';
 
 const CACHE_DIR = path.join(process.cwd(), 'cache');
-const CACHE_FILE = path.join(CACHE_DIR, 'catalogue-page-1.html');
 
-async function fetchCataloguePage() {
+const sleep = (ms) =>
+    new Promise(resolve => setTimeout(resolve, ms));
+
+let lastRequestTime = 0;
+
+// Fetch HTML or read it from cache
+async function fetchPage(url, cacheFile) {
+    const cachePath = path.join(CACHE_DIR, cacheFile);
+
+    // Check cache first
     try {
-        // 1. Check whether cached HTML already exists
-        try {
-            const cachedHTML = await fs.readFile(CACHE_FILE, 'utf-8');
+        const cachedHTML = await fs.readFile(cachePath, 'utf-8');
 
-            console.log('CACHE HIT');
-            console.log(`Response size: ${Buffer.byteLength(cachedHTML)} bytes`);
-
-            return cachedHTML;
-        } catch (error) {
-            if (error.code !== 'ENOENT') {
-                throw error;
-            }
-        }
-
-        // 2. Create cache directory if it doesn't exist
-        await fs.mkdir(CACHE_DIR, { recursive: true });
-
-        // 3. Make HTTP request
-        console.log('FETCH');
-
-        const response = await fetch(PAGE_URL, {
-            headers: {
-                'User-Agent':
-                    'FlyRankInternship-A9/1.0 (+https://github.com/sathvik333m/polite-scraper)'
-            },
-            signal: AbortSignal.timeout(10000)
-        });
-
-        // 4. Check HTTP status
-        if (response.status !== 200) {
-            throw new Error(`HTTP Error: ${response.status}`);
-        }
-
-        // 5. Read HTML response
-        const html = await response.text();
-
-        // 6. Save HTML to cache
-        await fs.writeFile(CACHE_FILE, html, 'utf-8');
-
-        console.log(`Response size: ${Buffer.byteLength(html)} bytes`);
-        console.log(`Saved to: ${CACHE_FILE}`);
-
-        return html;
+        console.log(`CACHE HIT: ${cacheFile}`);
+        return cachedHTML;
 
     } catch (error) {
-        console.error('Scraping failed:', error.message);
-        process.exitCode = 1;
+        if (error.code !== 'ENOENT') {
+            throw error;
+        }
     }
+
+    // Enforce at least 500ms between real requests
+    if (lastRequestTime !== 0) {
+        const elapsed = Date.now() - lastRequestTime;
+
+        if (elapsed < 500) {
+            await sleep(500 - elapsed);
+        }
+    }
+
+    console.log(`FETCH: ${url}`);
+
+    const response = await fetch(url, {
+        headers: {
+            'User-Agent':
+                'FlyRankInternship-A9/1.0 (+https://github.com/sathvik333m/polite-scraper)'
+        },
+        signal: AbortSignal.timeout(10000)
+    });
+
+    lastRequestTime = Date.now();
+
+    if (response.status !== 200) {
+        throw new Error(`HTTP Error: ${response.status} - ${url}`);
+    }
+
+    const html = await response.text();
+
+    await fs.mkdir(CACHE_DIR, { recursive: true });
+    await fs.writeFile(cachePath, html, 'utf-8');
+
+    console.log(`SAVED: ${cacheFile}`);
+    console.log(`Response size: ${Buffer.byteLength(html)} bytes`);
+
+    return html;
 }
 
-fetchCataloguePage();
+// Extract book URLs from a catalogue page
+function extractBookLinks(html, pageURL) {
+    const $ = cheerio.load(html);
+    const bookURLs = [];
+
+    $('article.product_pod h3 a').each((index, element) => {
+        const href = $(element).attr('href');
+
+        if (href) {
+            const absoluteURL = new URL(href, pageURL).href;
+            bookURLs.push(absoluteURL);
+        }
+    });
+
+    return bookURLs;
+}
+
+// Find the next catalogue page
+function findNextPage(html, currentURL) {
+    const $ = cheerio.load(html);
+
+    const nextHref = $('li.next a').attr('href');
+
+    if (!nextHref) {
+        return null;
+    }
+
+    return new URL(nextHref, currentURL).href;
+}
+
+// Main scraper
+async function discoverCatalogue() {
+    let currentURL = BASE_URL;
+
+    const allBookURLs = new Set();
+
+    for (let pageNumber = 1; pageNumber <= 3; pageNumber++) {
+
+        const cacheFile = `catalogue-page-${pageNumber}.html`;
+
+        const html = await fetchPage(currentURL, cacheFile);
+
+        const bookURLs = extractBookLinks(html, currentURL);
+
+        bookURLs.forEach(url => allBookURLs.add(url));
+
+        console.log(`Page ${pageNumber}: ${bookURLs.length} books`);
+
+        if (pageNumber < 3) {
+            const nextURL = findNextPage(html, currentURL);
+
+            if (!nextURL) {
+                throw new Error(`Next page link missing on page ${pageNumber}`);
+            }
+
+            currentURL = nextURL;
+        }
+    }
+
+    console.log('\n--- Catalogue Summary ---');
+    console.log('catalogue_pages=3');
+    console.log(`discovered=${[...allBookURLs].length}`);
+    console.log(`unique_urls=${allBookURLs.size}`);
+}
+
+discoverCatalogue().catch(error => {
+    console.error('Scraping failed:', error.message);
+    process.exitCode = 1;
+});
