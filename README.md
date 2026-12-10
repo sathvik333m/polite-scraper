@@ -9,7 +9,7 @@ A Node.js web scraping pipeline that collects book information from Books to Scr
 - **Website type:** Public practice sandbox for web scraping.
 - **Scope:** First 3 catalogue pages only (60 books).
 - **Data collected:** Book title, price, availability, rating, description, product URL, source page, and fetch timestamp.
-- **Robots.txt:** [Record the actual result after inspection.]
+- -**Robots.txt:** No robots file found (HTTP 404).
 
 This website is designed for scraping practice, making it an appropriate target for this learning assignment.
 
